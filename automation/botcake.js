@@ -132,25 +132,29 @@ async function getCustomersPage(pageId, page) {
   return Array.isArray(data) ? data : [];
 }
 
-/* Весь список юзеров. Страница фиксированно 10 штук, поэтому идём пачками
-   по `concurrency` страниц параллельно, пока пачка не вернёт пустую страницу.
-   Список сортирован по последней активности: кто написал боту во время прохода,
-   уезжает наверх и сдвигает страницы, поэтому дедуп по psid обязателен,
-   а пара человек может выпасть — для профиля это некритично. */
-async function listCustomers(pageId, { concurrency = 5, onProgress } = {}) {
+/* Весь список юзеров. С 12.2026 API отдаёт ?page= только до 1000 (10 000 юзеров),
+   дальше 400 «page must be <= 1000». Поэтому курсор: after= (пусто) для первой
+   страницы, потом after=<id последнего>, пока не придёт неполная страница.
+   limit=100 — максимум API (по умолчанию 10). Курсор идёт по id, а не по
+   активности, — страницы не сдвигаются; дедуп по psid оставлен на всякий случай.
+   Запросы строго подряд (каждый зависит от прошлого). */
+const CUSTOMERS_LIMIT = 100;
+async function listCustomers(pageId, { onProgress } = {}) {
   const byPsid = new Map();
-  let page = 1;
-  let done = false;
-  while (!done) {
-    const pages = Array.from({ length: concurrency }, (_, i) => page + i);
-    const results = await Promise.all(pages.map((p) => getCustomersPage(pageId, p)));
-    for (const rows of results) {
-      if (!rows.length) { done = true; continue; }
-      for (const c of rows) byPsid.set(c.psid, c);
-    }
-    page += concurrency;
-    if (onProgress) onProgress(byPsid.size, page - 1);
+  let after = '';
+  let n = 0;
+  for (;;) {
+    const data = await api(pageId, `/customer?limit=${CUSTOMERS_LIMIT}&after=${encodeURIComponent(after)}`);
+    const rows = Array.isArray(data) ? data : [];
+    for (const c of rows) byPsid.set(c.psid, c);
+    n++;
+    if (onProgress && n % 20 === 0) onProgress(byPsid.size, n);
+    if (rows.length < CUSTOMERS_LIMIT) break;
+    const next = rows[rows.length - 1].id;
+    if (!next || next === after) break;
+    after = next;
   }
+  if (onProgress) onProgress(byPsid.size, n);
   return [...byPsid.values()];
 }
 
